@@ -1,0 +1,22 @@
+body {
+  font-family: Arial, sans-serif;
+  text-align: center;
+  padding: 40px;
+}
+
+#qrImage {
+  width: 260px;
+  height: 260px;
+  margin: 20px auto;
+  display: none;
+}
+
+#status {
+  margin: 20px;
+  font-weight: bold;
+}
+
+button {
+  padding: 12px 25px;
+  cursor: pointer;
+}
