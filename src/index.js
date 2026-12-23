@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { connectWhatsApp, getStatus, shutdownWhatsApp } from './whatsapp.js';
+import { connectWhatsApp, getStatus, logoutWhatsApp, shutdownWhatsApp } from './whatsapp.js';
 
 const serviceName = 'whatsapp-data-service';
 const nodeEnv = process.env.NODE_ENV ?? 'development';
@@ -46,6 +46,13 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && pathname === '/api/whatsapp/connect') {
     const state = await connectWhatsApp();
+    const httpCode = state.status === 'error' ? 500 : 200;
+    sendJson(res, httpCode, state);
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/whatsapp/logout') {
+    const state = await logoutWhatsApp();
     const httpCode = state.status === 'error' ? 500 : 200;
     sendJson(res, httpCode, state);
     return;

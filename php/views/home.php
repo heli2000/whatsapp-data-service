@@ -20,9 +20,15 @@
 
     <p>Click below to generate your WhatsApp QR code.</p>
 
-    <button type="button" id="connectBtn">
-      Connect WhatsApp
-    </button>
+    <div class="actions">
+      <button type="button" id="connectBtn">
+        Connect WhatsApp
+      </button>
+
+      <button type="button" id="logoutBtn" hidden>
+        Logout
+      </button>
+    </div>
 
     <div id="status">Not connected</div>
 

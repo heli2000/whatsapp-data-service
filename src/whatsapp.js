@@ -24,11 +24,32 @@ let shouldStayConnected = false;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 let qrSeq = 0;
+let isLoggingOut = false;
 
 function clearReconnectTimer() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+  }
+}
+
+async function clearAuthDir() {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      await fs.rm(AUTH_DIR, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 150,
+      });
+      return;
+    } catch (err) {
+      const retryable = ['ENOTEMPTY', 'EBUSY', 'EPERM'].includes(err.code);
+      if (!retryable || attempt === 5) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+    }
   }
 }
 
@@ -60,7 +81,12 @@ async function startSocket() {
 
   sock = makeWASocket(socketOptions);
 
-  sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('creds.update', () => {
+    if (isLoggingOut || !shouldStayConnected) {
+      return;
+    }
+    return saveCreds();
+  });
 
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
@@ -99,6 +125,10 @@ async function startSocket() {
       qrDataUrl = null;
       connectedUser = null;
 
+      if (isLoggingOut) {
+        return;
+      }
+
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const reasonMessage = lastDisconnect?.error?.message ?? 'Connection closed';
 
@@ -106,7 +136,7 @@ async function startSocket() {
         shouldStayConnected = false;
         status = 'disconnected';
         lastError = 'Logged out from WhatsApp. Click Connect WhatsApp to pair again.';
-        await fs.rm(AUTH_DIR, { recursive: true, force: true });
+        await clearAuthDir();
         return;
       }
 
@@ -162,6 +192,53 @@ export async function connectWhatsApp() {
   }
 
   return getStatus();
+}
+
+export async function logoutWhatsApp() {
+  isLoggingOut = true;
+  shouldStayConnected = false;
+  reconnectAttempts = 0;
+  clearReconnectTimer();
+  qrSeq++;
+
+  const activeSock = sock;
+  const wasConnected = status === 'connected';
+  sock = null;
+  qrDataUrl = null;
+  connectedUser = null;
+  lastError = null;
+
+  try {
+    if (activeSock) {
+      activeSock.ev.removeAllListeners('creds.update');
+      if (wasConnected) {
+        try {
+          await activeSock.logout();
+        } catch (err) {
+          console.warn('WhatsApp logout request failed, closing socket:', err.message);
+        }
+      }
+      try {
+        activeSock.end(new Error('User logged out'));
+      } catch {
+        // Ignore close errors during logout
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await clearAuthDir();
+    status = 'disconnected';
+    return {
+      ...getStatus(),
+      message: 'Logged out from WhatsApp.',
+    };
+  } catch (err) {
+    status = 'error';
+    lastError = `Failed to log out: ${err.message}`;
+    return getStatus();
+  } finally {
+    isLoggingOut = false;
+  }
 }
 
 export async function shutdownWhatsApp() {

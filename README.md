@@ -25,8 +25,9 @@ php -S localhost:8000 -t public
 ## API Endpoints
 
 - `GET /health` — Service health check
-- `POST /api/whatsapp/connect` — Start WhatsApp connection (stub until a WhatsApp client library is added)
-- `GET /api/whatsapp/status` — Poll connection status (`disconnected`, `qr_ready`, `connected`) and QR code
+- `POST /api/whatsapp/connect` — Start WhatsApp connection and generate QR code
+- `GET /api/whatsapp/status` — Poll connection status (`disconnected`, `connecting`, `qr_ready`, `connected`) and QR code
+- `POST /api/whatsapp/logout` — Log out of WhatsApp, close the socket, and clear saved session credentials (`auth_info/`)
 
 ## Project Structure
 
