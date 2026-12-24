@@ -1,0 +1,23 @@
+import { connect, getStatus, logout } from '../controllers/whatsapp.controller.js';
+
+const BASE_PATH = '/api/whatsapp';
+
+export async function handleWhatsAppRoutes(req, res, pathname) {
+  if (req.method === 'GET' && pathname === `${BASE_PATH}/status`) {
+    getStatus(req, res);
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === `${BASE_PATH}/connect`) {
+    await connect(req, res);
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === `${BASE_PATH}/logout`) {
+    await logout(req, res);
+    return true;
+  }
+
+  return false;
+}
+

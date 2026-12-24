@@ -1,0 +1,7 @@
+{
+  "watch": ["src", ".env"],
+  "ext": "js,json",
+  "ignore": ["auth_info/**", "node_modules/**", "php/**", "public/**"],
+  "exec": "node src/index.js"
+}
+

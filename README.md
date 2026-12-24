@@ -1,25 +1,21 @@
 # whatsapp-data-service
 
-Node.js backend service with a separated PHP frontend for WhatsApp connection.
+Node.js backend service (MVC + Service architecture) with a separated PHP frontend for WhatsApp connection.
 
 ## Getting Started
 
-Run the Node.js API (defaults to port `3001`):
+Run both the Node.js API (with `nodemon`) and the PHP frontend together:
 
 ```bash
-npm start
+npm run dev:all
 ```
 
-Run in watch mode for development:
+Or run them separately:
 
 ```bash
-npm run dev
-```
-
-Run the PHP frontend (defaults to port `8000`):
-
-```bash
-php -S localhost:8000 -t public
+npm start      # Node.js API on port 3001
+npm run dev    # Node.js API with nodemon (configured via nodemon.json)
+npm run php    # PHP frontend on port 8000
 ```
 
 ## API Endpoints
@@ -31,7 +27,17 @@ php -S localhost:8000 -t public
 
 ## Project Structure
 
-- `src/index.js` — Node.js HTTP API entry point
+- `src/index.js` — Server entry point and graceful shutdown
+- `src/app.js` — HTTP server setup and request error handling
+- `src/config/env.js` — Environment variables, paths, and CORS config
+- `src/utils/http.js` — Shared JSON / preflight response helpers
+- `src/models/whatsappSession.model.js` — Session state model and serializer
+- `src/services/whatsapp.service.js` — Baileys client, QR generation, reconnect, and logout logic
+- `src/controllers/health.controller.js` — Health endpoint controller
+- `src/controllers/whatsapp.controller.js` — WhatsApp connect/status/logout controller
+- `src/routes/index.js` — Main router combining all route modules
+- `src/routes/health.routes.js` — Health routes (`/`, `/health`)
+- `src/routes/whatsapp.routes.js` — WhatsApp routes (`/api/whatsapp/*`)
 - `public/index.php` — PHP frontend entry point
 - `public/assets/style.css` — Frontend stylesheet
 - `public/assets/app.js` — Frontend polling & button logic

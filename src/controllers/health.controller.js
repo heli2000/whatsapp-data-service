@@ -1,0 +1,12 @@
+import { config } from '../config/env.js';
+import { sendJson } from '../utils/http.js';
+
+export function getHealth(req, res, pathname) {
+  sendJson(res, 200, {
+    service: config.serviceName,
+    status: 'ok',
+    env: config.nodeEnv,
+    path: pathname,
+  });
+}
+
