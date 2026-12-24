@@ -38,6 +38,26 @@
       Open WhatsApp on your phone &rarr; Linked Devices
       &rarr; Link a Device &rarr; Scan this QR code.
     </p>
+
+    <section id="groupSection" hidden>
+      <h3>Fetch Group Messages</h3>
+      <form id="groupForm" class="group-form">
+        <input
+          type="text"
+          id="groupNameInput"
+          name="groupName"
+          placeholder="Enter WhatsApp group name"
+          autocomplete="off"
+          required
+        >
+        <button type="submit" id="fetchMessagesBtn">
+          Fetch Messages
+        </button>
+      </form>
+
+      <div id="groupStatus"></div>
+      <div id="messagesList" class="messages-list"></div>
+    </section>
   </main>
 
   <script src="/assets/app.js" defer></script>

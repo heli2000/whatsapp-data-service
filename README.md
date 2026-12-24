@@ -24,6 +24,7 @@ npm run php    # PHP frontend on port 8000
 - `POST /api/whatsapp/connect` — Start WhatsApp connection and generate QR code
 - `GET /api/whatsapp/status` — Poll connection status (`disconnected`, `connecting`, `qr_ready`, `connected`) and QR code
 - `POST /api/whatsapp/logout` — Log out of WhatsApp, close the socket, and clear saved session credentials (`auth_info/`)
+- `GET /api/whatsapp/groups/messages?groupName=<name>` — Find a WhatsApp group by name and return fetched messages captured from the active session
 
 ## Project Structure
 
@@ -32,7 +33,8 @@ npm run php    # PHP frontend on port 8000
 - `src/config/env.js` — Environment variables, paths, and CORS config
 - `src/utils/http.js` — Shared JSON / preflight response helpers
 - `src/models/whatsappSession.model.js` — Session state model and serializer
-- `src/services/whatsapp.service.js` — Baileys client, QR generation, reconnect, and logout logic
+- `src/models/messageStore.model.js` — In-memory message store and Baileys message parser
+- `src/services/whatsapp.service.js` — Baileys client, QR generation, reconnect, logout, and group message lookup
 - `src/controllers/health.controller.js` — Health endpoint controller
 - `src/controllers/whatsapp.controller.js` — WhatsApp connect/status/logout controller
 - `src/routes/index.js` — Main router combining all route modules

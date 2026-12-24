@@ -7,7 +7,7 @@ const routers = [handleHealthRoutes, handleWhatsAppRoutes];
 
 export async function routeRequest(req, res) {
   const url = new URL(req.url ?? '/', `http://localhost:${config.port}`);
-  const { pathname } = url;
+  const { pathname, searchParams } = url;
 
   if (req.method === 'OPTIONS') {
     sendNoContent(res);
@@ -15,7 +15,7 @@ export async function routeRequest(req, res) {
   }
 
   for (const router of routers) {
-    const handled = await router(req, res, pathname);
+    const handled = await router(req, res, pathname, searchParams);
     if (handled) {
       return;
     }

@@ -8,6 +8,11 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import { config } from '../config/env.js';
 import {
+  addMessages,
+  clearMessages,
+  getMessagesByChat,
+} from '../models/messageStore.model.js';
+import {
   createInitialSessionState,
   serializeSessionState,
 } from '../models/whatsappSession.model.js';
@@ -86,6 +91,18 @@ async function startSocket() {
     return saveCreds();
   });
 
+  sock.ev.on('messaging-history.set', ({ messages }) => {
+    if (Array.isArray(messages) && messages.length > 0) {
+      addMessages(messages);
+    }
+  });
+
+  sock.ev.on('messages.upsert', ({ messages }) => {
+    if (Array.isArray(messages) && messages.length > 0) {
+      addMessages(messages);
+    }
+  });
+
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
@@ -132,6 +149,7 @@ async function startSocket() {
 
       if (statusCode === DisconnectReason.loggedOut) {
         shouldStayConnected = false;
+        clearMessages();
         resetSessionFields(
           'disconnected',
           'Logged out from WhatsApp. Click Connect WhatsApp to pair again.'
@@ -226,6 +244,7 @@ export async function logoutWhatsApp() {
 
     await new Promise((resolve) => setTimeout(resolve, 200));
     await clearAuthDir();
+    clearMessages();
     resetSessionFields('disconnected', null);
     return {
       ...getStatus(),
@@ -237,6 +256,97 @@ export async function logoutWhatsApp() {
   } finally {
     isLoggingOut = false;
   }
+}
+
+export async function fetchGroupMessages(groupName) {
+  const query = typeof groupName === 'string' ? groupName.trim() : '';
+  if (!query) {
+    return {
+      ok: false,
+      statusCode: 400,
+      payload: {
+        error: 'missing_group_name',
+        message: 'Please enter a group name.',
+      },
+    };
+  }
+
+  if (!sock || session.status !== 'connected') {
+    return {
+      ok: false,
+      statusCode: 409,
+      payload: {
+        error: 'not_connected',
+        message: 'WhatsApp is not connected. Please connect first.',
+      },
+    };
+  }
+
+  const allGroupsMap = await sock.groupFetchAllParticipating();
+  const groups = Object.values(allGroupsMap ?? {});
+  const lowerQuery = query.toLowerCase();
+
+  let matches = groups.filter(
+    (group) => (group.subject ?? '').trim().toLowerCase() === lowerQuery
+  );
+
+  if (matches.length === 0) {
+    matches = groups.filter((group) =>
+      (group.subject ?? '').toLowerCase().includes(lowerQuery)
+    );
+  }
+
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      statusCode: 404,
+      payload: {
+        error: 'group_not_found',
+        message: `No WhatsApp group found matching "${query}".`,
+        availableGroups: groups
+          .map((g) => g.subject)
+          .filter(Boolean)
+          .sort(),
+      },
+    };
+  }
+
+  if (matches.length > 1) {
+    return {
+      ok: false,
+      statusCode: 409,
+      payload: {
+        error: 'multiple_matches',
+        message: `Multiple groups match "${query}". Please enter a more specific name.`,
+        matches: matches.map((g) => g.subject).filter(Boolean).sort(),
+      },
+    };
+  }
+
+  const group = matches[0];
+  const messages = getMessagesByChat(group.id);
+
+  return {
+    ok: true,
+    statusCode: 200,
+    payload: {
+      group: {
+        id: group.id,
+        name: group.subject,
+        participantCount: Array.isArray(group.participants) ? group.participants.length : 0,
+      },
+      messageCount: messages.length,
+      messages,
+      ...(messages.length === 0
+        ? {
+            message:
+              'Group found, but no synced or new messages have been received yet in this session.',
+          }
+        : {
+            message: `Fetched ${messages.length} message${messages.length === 1 ? '' : 's'} from "${group.subject}".`,
+          }),
+    },
+  };
 }
 
 export async function shutdownWhatsApp() {

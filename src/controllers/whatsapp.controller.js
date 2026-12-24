@@ -1,5 +1,6 @@
 import {
   connectWhatsApp,
+  fetchGroupMessages,
   getStatus as getWhatsAppStatus,
   logoutWhatsApp,
 } from '../services/whatsapp.service.js';
@@ -21,3 +22,8 @@ export async function logout(req, res) {
   sendJson(res, httpCode, state);
 }
 
+export async function getGroupMessages(req, res, searchParams) {
+  const groupName = searchParams?.get('groupName') ?? '';
+  const result = await fetchGroupMessages(groupName);
+  sendJson(res, result.statusCode, result.payload);
+}
