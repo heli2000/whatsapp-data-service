@@ -25,6 +25,8 @@ npm run php    # PHP frontend on port 8000
 - `GET /api/whatsapp/status` — Poll connection status (`disconnected`, `connecting`, `qr_ready`, `connected`) and QR code
 - `POST /api/whatsapp/logout` — Log out of WhatsApp, close the socket, and clear saved session credentials (`auth_info/`)
 - `GET /api/whatsapp/groups/messages?groupName=<name>` — Find a WhatsApp group by name and return fetched messages captured from the active session
+- `GET /api/whatsapp/channels/messages?channel=<nameOrInviteLinkOrJid>&count=<1-100>` — Scan recent messages from a WhatsApp Channel (default `count=50`) and return only the latest matching final result message (`messages: [latestFinalResult]`, `matchedDate`)
+- `POST /api/whatsapp/channels/forward` — Send the most recent message from a channel to a group name, person name (from synced contacts), or phone number (`{ channel?, messageText?, channelName?, recipient, recipientType?: "auto" | "group" | "person" }`)
 
 ## Project Structure
 
@@ -34,6 +36,7 @@ npm run php    # PHP frontend on port 8000
 - `src/utils/http.js` — Shared JSON / preflight response helpers
 - `src/models/whatsappSession.model.js` — Session state model and serializer
 - `src/models/messageStore.model.js` — In-memory message store and Baileys message parser
+- `src/models/contactStore.model.js` — In-memory contact store for matching person recipients by name
 - `src/services/whatsapp.service.js` — Baileys client, QR generation, reconnect, logout, and group message lookup
 - `src/controllers/health.controller.js` — Health endpoint controller
 - `src/controllers/whatsapp.controller.js` — WhatsApp connect/status/logout controller

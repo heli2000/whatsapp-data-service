@@ -12,6 +12,10 @@ function unwrapMessageContent(message) {
       content = content.viewOnceMessageV2.message;
     } else if (content.documentWithCaptionMessage?.message) {
       content = content.documentWithCaptionMessage.message;
+    } else if (content.editedMessage?.message) {
+      content = content.editedMessage.message;
+    } else if (content.protocolMessage?.editedMessage) {
+      content = content.protocolMessage.editedMessage;
     } else {
       break;
     }
@@ -19,7 +23,7 @@ function unwrapMessageContent(message) {
   return content;
 }
 
-function extractMessageText(rawMessage) {
+export function extractMessageText(rawMessage) {
   const content = unwrapMessageContent(rawMessage);
   if (!content) {
     return null;
@@ -62,6 +66,9 @@ function extractMessageText(rawMessage) {
   if (content.pollCreationMessage?.name) {
     return `[Poll: ${content.pollCreationMessage.name}]`;
   }
+  if (content.pollCreationMessageV2?.name) {
+    return `[Poll: ${content.pollCreationMessageV2.name}]`;
+  }
   if (content.pollCreationMessageV3?.name) {
     return `[Poll: ${content.pollCreationMessageV3.name}]`;
   }
@@ -69,7 +76,7 @@ function extractMessageText(rawMessage) {
   return null;
 }
 
-function normalizeTimestampMs(rawTimestamp) {
+export function normalizeTimestampMs(rawTimestamp) {
   if (rawTimestamp == null) {
     return Date.now();
   }

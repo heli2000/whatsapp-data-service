@@ -1,21 +1,37 @@
 import fs from 'node:fs/promises';
 import makeWASocket, {
   DisconnectReason,
+  S_WHATSAPP_NET,
   fetchLatestBaileysVersion,
+  getBinaryNodeChild,
+  getBinaryNodeChildBuffer,
+  getBinaryNodeChildren,
+  isJidNewsletter,
+  proto,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { config } from '../config/env.js';
 import {
+  clearContacts,
+  getContacts,
+  recordContactsFromMessages,
+  upsertChats,
+  upsertContacts,
+} from '../models/contactStore.model.js';
+import {
   addMessages,
   clearMessages,
+  extractMessageText,
   getMessagesByChat,
+  normalizeTimestampMs,
 } from '../models/messageStore.model.js';
 import {
   createInitialSessionState,
   serializeSessionState,
 } from '../models/whatsappSession.model.js';
+import { findLatestFinalResult } from '../utils/resultMatcher.js';
 
 const logger = pino({ level: 'silent' });
 const session = createInitialSessionState();
@@ -91,15 +107,47 @@ async function startSocket() {
     return saveCreds();
   });
 
-  sock.ev.on('messaging-history.set', ({ messages }) => {
+  sock.ev.on('messaging-history.set', ({ contacts, chats, messages }) => {
+    if (Array.isArray(contacts) && contacts.length > 0) {
+      upsertContacts(contacts);
+    }
+    if (Array.isArray(chats) && chats.length > 0) {
+      upsertChats(chats);
+    }
     if (Array.isArray(messages) && messages.length > 0) {
       addMessages(messages);
+      recordContactsFromMessages(messages);
+    }
+  });
+
+  sock.ev.on('contacts.upsert', (contacts) => {
+    if (Array.isArray(contacts) && contacts.length > 0) {
+      upsertContacts(contacts);
+    }
+  });
+
+  sock.ev.on('contacts.update', (updates) => {
+    if (Array.isArray(updates) && updates.length > 0) {
+      upsertContacts(updates);
+    }
+  });
+
+  sock.ev.on('chats.upsert', (chats) => {
+    if (Array.isArray(chats) && chats.length > 0) {
+      upsertChats(chats);
+    }
+  });
+
+  sock.ev.on('chats.update', (updates) => {
+    if (Array.isArray(updates) && updates.length > 0) {
+      upsertChats(updates);
     }
   });
 
   sock.ev.on('messages.upsert', ({ messages }) => {
     if (Array.isArray(messages) && messages.length > 0) {
       addMessages(messages);
+      recordContactsFromMessages(messages);
     }
   });
 
@@ -150,6 +198,7 @@ async function startSocket() {
       if (statusCode === DisconnectReason.loggedOut) {
         shouldStayConnected = false;
         clearMessages();
+        clearContacts();
         resetSessionFields(
           'disconnected',
           'Logged out from WhatsApp. Click Connect WhatsApp to pair again.'
@@ -245,6 +294,7 @@ export async function logoutWhatsApp() {
     await new Promise((resolve) => setTimeout(resolve, 200));
     await clearAuthDir();
     clearMessages();
+    clearContacts();
     resetSessionFields('disconnected', null);
     return {
       ...getStatus(),
@@ -347,6 +397,657 @@ export async function fetchGroupMessages(groupName) {
           }),
     },
   };
+}
+
+const DEFAULT_CHANNEL_MESSAGE_COUNT = 50;
+const MAX_CHANNEL_MESSAGE_COUNT = 100;
+const CHANNEL_FETCH_TIMEOUT_MS = 15000;
+const NEWSLETTER_SUBSCRIBED_QUERY_ID = '6388546374527196';
+const NEWSLETTER_SUBSCRIBED_DATA_PATH = 'xwa2_newsletter_subscribed';
+
+function extractTextField(value) {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (value && typeof value.text === 'string') {
+    return value.text;
+  }
+  return null;
+}
+
+function normalizeSearchText(value) {
+  return String(value ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getChannelNameFromMetadata(metadata) {
+  return (
+    extractTextField(metadata?.thread_metadata?.name) ??
+    extractTextField(metadata?.name) ??
+    metadata?.id ??
+    ''
+  );
+}
+
+const CHANNEL_INVITE_CODE_RE = /^[A-Za-z0-9_-]{18,}$/;
+
+function parseChannelInput(rawInput) {
+  const trimmed = typeof rawInput === 'string' ? rawInput.trim() : '';
+  if (!trimmed) {
+    return { status: 'missing' };
+  }
+
+  if (isJidNewsletter(trimmed)) {
+    return { status: 'ok', type: 'jid', key: trimmed };
+  }
+
+  const urlMatch = trimmed.match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i);
+  if (urlMatch) {
+    return { status: 'ok', type: 'invite', key: urlMatch[1] };
+  }
+
+  if (CHANNEL_INVITE_CODE_RE.test(trimmed)) {
+    return { status: 'ok', type: 'invite', key: trimmed, allowNameFallback: true };
+  }
+
+  return { status: 'ok', type: 'name', key: trimmed };
+}
+
+async function fetchSubscribedChannels() {
+  const result = await sock.query(
+    {
+      tag: 'iq',
+      attrs: {
+        id: sock.generateMessageTag(),
+        type: 'get',
+        to: S_WHATSAPP_NET,
+        xmlns: 'w:mex',
+      },
+      content: [
+        {
+          tag: 'query',
+          attrs: { query_id: NEWSLETTER_SUBSCRIBED_QUERY_ID },
+          content: Buffer.from(JSON.stringify({ variables: {} }), 'utf-8'),
+        },
+      ],
+    },
+    CHANNEL_FETCH_TIMEOUT_MS
+  );
+
+  const resultNode = getBinaryNodeChild(result, 'result');
+  if (!resultNode?.content) {
+    throw new Error('Unexpected response while fetching followed channels.');
+  }
+
+  const payload = JSON.parse(resultNode.content.toString('utf-8'));
+  if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+    const errorMsg = payload.errors
+      .map((err) => err?.message || 'Unknown error')
+      .join(', ');
+    throw new Error(`GraphQL error: ${errorMsg}`);
+  }
+
+  const list = payload?.data?.[NEWSLETTER_SUBSCRIBED_DATA_PATH];
+  if (!Array.isArray(list)) {
+    throw new Error('WhatsApp returned an unexpected channel list format.');
+  }
+
+  return list.filter((entry) => entry && typeof entry.id === 'string');
+}
+
+async function resolveChannelByName(query) {
+  let channels;
+  try {
+    channels = await fetchSubscribedChannels();
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: 502,
+      payload: {
+        error: 'channel_list_failed',
+        message: `Could not fetch your followed channels to search by name: ${err.message}. Try pasting the channel invite link instead.`,
+      },
+    };
+  }
+
+  const normalizedQuery = normalizeSearchText(query);
+  const withNames = channels.map((metadata) => ({
+    metadata,
+    name: getChannelNameFromMetadata(metadata),
+  }));
+
+  let matches = withNames.filter(
+    (item) => normalizeSearchText(item.name) === normalizedQuery
+  );
+
+  if (matches.length === 0) {
+    matches = withNames.filter((item) =>
+      normalizeSearchText(item.name).includes(normalizedQuery)
+    );
+  }
+
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      statusCode: 404,
+      payload: {
+        error: 'channel_not_found',
+        message: `No followed WhatsApp channel found matching "${query}".`,
+        availableChannels: withNames
+          .map((item) => item.name)
+          .filter(Boolean)
+          .sort()
+          .slice(0, 20),
+      },
+    };
+  }
+
+  if (matches.length > 1) {
+    return {
+      ok: false,
+      statusCode: 409,
+      payload: {
+        error: 'multiple_matches',
+        message: `Multiple followed channels match "${query}". Please enter a more specific name.`,
+        matches: matches
+          .map((item) => item.name)
+          .filter(Boolean)
+          .sort(),
+      },
+    };
+  }
+
+  return { ok: true, metadata: matches[0].metadata };
+}
+
+function clampChannelCount(rawCount) {
+  const parsed = Number.parseInt(String(rawCount ?? ''), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_CHANNEL_MESSAGE_COUNT;
+  }
+  return Math.min(parsed, MAX_CHANNEL_MESSAGE_COUNT);
+}
+
+async function queryNewsletterMessages(jid, count) {
+  return sock.query(
+    {
+      tag: 'iq',
+      attrs: {
+        id: sock.generateMessageTag(),
+        type: 'get',
+        xmlns: 'newsletter',
+        to: S_WHATSAPP_NET,
+      },
+      content: [
+        {
+          tag: 'messages',
+          attrs: {
+            type: 'jid',
+            jid,
+            count: String(count),
+          },
+        },
+      ],
+    },
+    CHANNEL_FETCH_TIMEOUT_MS
+  );
+}
+
+function parseNewsletterMessages(responseNode, channelName) {
+  const containerNode =
+    getBinaryNodeChild(responseNode, 'messages') ??
+    getBinaryNodeChild(responseNode, 'message_updates') ??
+    responseNode;
+  const messageNodes = getBinaryNodeChildren(containerNode, 'message');
+  const messages = [];
+
+  for (const node of messageNodes) {
+    const attrs = node.attrs ?? {};
+    const plaintextBuffer = getBinaryNodeChildBuffer(node, 'plaintext');
+    if (!plaintextBuffer || plaintextBuffer.length === 0) {
+      continue;
+    }
+
+    let decoded;
+    try {
+      decoded = proto.Message.decode(plaintextBuffer);
+    } catch {
+      continue;
+    }
+
+    const text = extractMessageText(decoded);
+    if (!text) {
+      continue;
+    }
+
+    const id = attrs.id || attrs.server_id;
+    if (!id) {
+      continue;
+    }
+
+    const timestampMs = normalizeTimestampMs(attrs.t);
+    const viewsNode = getBinaryNodeChild(node, 'views_count');
+    const rawViews = viewsNode?.attrs?.count;
+    const viewsCount = rawViews != null && Number.isFinite(Number(rawViews))
+      ? Number(rawViews)
+      : null;
+
+    messages.push({
+      id,
+      ...(attrs.server_id ? { serverId: attrs.server_id } : {}),
+      sender: channelName,
+      fromMe: false,
+      text,
+      timestamp: new Date(timestampMs).toISOString(),
+      ...(viewsCount !== null ? { viewsCount } : {}),
+      timestampMs,
+    });
+  }
+
+  return messages
+    .sort((a, b) => a.timestampMs - b.timestampMs)
+    .map(({ timestampMs, ...publicFields }) => publicFields);
+}
+
+export async function fetchChannelMessages(channelInput, rawCount) {
+  const parsed = parseChannelInput(channelInput);
+  if (parsed.status === 'missing') {
+    return {
+      ok: false,
+      statusCode: 400,
+      payload: {
+        error: 'missing_channel',
+        message: 'Please enter a followed channel name, invite link, invite code, or @newsletter JID.',
+      },
+    };
+  }
+
+  if (!sock || session.status !== 'connected') {
+    return {
+      ok: false,
+      statusCode: 409,
+      payload: {
+        error: 'not_connected',
+        message: 'WhatsApp is not connected. Please connect first.',
+      },
+    };
+  }
+
+  const count = clampChannelCount(rawCount);
+
+  let metadata;
+  if (parsed.type === 'name') {
+    const resolved = await resolveChannelByName(parsed.key);
+    if (!resolved.ok) {
+      return resolved;
+    }
+    metadata = resolved.metadata;
+  } else {
+    try {
+      metadata = await sock.newsletterMetadata(parsed.type, parsed.key);
+    } catch (err) {
+      if (parsed.allowNameFallback) {
+        const resolved = await resolveChannelByName(parsed.key);
+        if (resolved.ok) {
+          metadata = resolved.metadata;
+        } else {
+          return resolved;
+        }
+      } else {
+        return {
+          ok: false,
+          statusCode: 404,
+          payload: {
+            error: 'channel_lookup_failed',
+            message: `Could not find WhatsApp channel for "${parsed.key}". Make sure the invite link, invite code, or @newsletter JID is valid. (${err.message})`,
+          },
+        };
+      }
+    }
+  }
+
+  if (!metadata?.id) {
+    return {
+      ok: false,
+      statusCode: 404,
+      payload: {
+        error: 'channel_not_found',
+        message: `No WhatsApp channel found for "${parsed.key}".`,
+      },
+    };
+  }
+
+  const channelName = getChannelNameFromMetadata(metadata) || metadata.id;
+  const description =
+    extractTextField(metadata.thread_metadata?.description) ??
+    extractTextField(metadata.description) ??
+    null;
+  const subscriberCount =
+    Number(metadata.thread_metadata?.subscribers_count ?? metadata.subscribers ?? 0) || 0;
+  const invite = metadata.thread_metadata?.invite ?? metadata.invite ?? null;
+
+  let messages;
+  try {
+    const responseNode = await queryNewsletterMessages(metadata.id, count);
+    messages = parseNewsletterMessages(responseNode, channelName);
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: 502,
+      payload: {
+        error: 'channel_fetch_failed',
+        message: `Failed to fetch messages from "${channelName}": ${err.message}`,
+      },
+    };
+  }
+
+  if (messages.length === 0) {
+    messages = getMessagesByChat(metadata.id).slice(-count);
+  }
+
+  const latestFinalResult = findLatestFinalResult(messages);
+  const filteredMessages = latestFinalResult ? [latestFinalResult] : [];
+
+  return {
+    ok: true,
+    statusCode: 200,
+    payload: {
+      channel: {
+        id: metadata.id,
+        name: channelName,
+        description,
+        subscriberCount,
+        invite,
+      },
+      matchedDate: latestFinalResult?.resultDate ?? null,
+      scannedCount: messages.length,
+      messageCount: filteredMessages.length,
+      messages: filteredMessages,
+      ...(filteredMessages.length === 0
+        ? {
+            message:
+              messages.length === 0
+                ? `Channel "${channelName}" found, but no text/media messages were returned.`
+                : `No final result message found in the latest ${messages.length} messages from "${channelName}".`,
+          }
+        : {
+            message: `Found latest final result (${latestFinalResult.resultDate}) from channel "${channelName}".`,
+          }),
+    },
+  };
+}
+
+function normalizePhoneDigits(rawInput) {
+  if (!/^\+?[\d\s()-]{8,20}$/.test(rawInput)) {
+    return null;
+  }
+  const digits = rawInput.replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15) {
+    return null;
+  }
+  return digits;
+}
+
+function deduplicateContactMatches(matches) {
+  const byKey = new Map();
+  for (const match of matches) {
+    const key = match.phoneNumber || match.name.toLowerCase();
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, match);
+      continue;
+    }
+    if (
+      existing.id.endsWith('@lid') &&
+      match.id.endsWith('@s.whatsapp.net')
+    ) {
+      byKey.set(key, match);
+    }
+  }
+  return [...byKey.values()];
+}
+
+async function resolveRecipient(recipientInput, rawType = 'auto') {
+  const query = typeof recipientInput === 'string' ? recipientInput.trim() : '';
+  if (!query) {
+    return {
+      ok: false,
+      statusCode: 400,
+      payload: {
+        error: 'missing_recipient',
+        message: 'Please enter a group name, person name, or phone number.',
+      },
+    };
+  }
+
+  const recipientType = ['auto', 'group', 'person'].includes(rawType)
+    ? rawType
+    : 'auto';
+
+  if (recipientType !== 'group') {
+    const phoneDigits = normalizePhoneDigits(query);
+    if (phoneDigits) {
+      try {
+        const lookup = await sock.onWhatsApp(phoneDigits);
+        const match = Array.isArray(lookup)
+          ? lookup.find((entry) => entry?.exists && entry?.jid)
+          : null;
+        if (match) {
+          return {
+            ok: true,
+            recipient: {
+              id: match.jid,
+              name: query,
+              type: 'person',
+            },
+          };
+        }
+        return {
+          ok: false,
+          statusCode: 404,
+          payload: {
+            error: 'recipient_not_found',
+            message: `Phone number "${query}" was not found on WhatsApp. Include the country code (e.g. 919876543210).`,
+          },
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          statusCode: 502,
+          payload: {
+            error: 'recipient_lookup_failed',
+            message: `Failed to verify phone number "${query}": ${err.message}`,
+          },
+        };
+      }
+    }
+  }
+
+  const candidates = [];
+  let availableGroups = [];
+  let availableContacts = [];
+
+  if (recipientType === 'auto' || recipientType === 'group') {
+    const allGroupsMap = await sock.groupFetchAllParticipating();
+    const groups = Object.values(allGroupsMap ?? {});
+    availableGroups = groups
+      .map((g) => g.subject)
+      .filter(Boolean)
+      .sort();
+
+    for (const group of groups) {
+      const subject = (group.subject ?? '').trim();
+      if (!subject || !group.id) {
+        continue;
+      }
+      candidates.push({
+        id: group.id,
+        name: subject,
+        type: 'group',
+        searchNames: [subject.toLowerCase()],
+      });
+    }
+  }
+
+  if (recipientType === 'auto' || recipientType === 'person') {
+    const contacts = getContacts();
+    availableContacts = [...new Set(contacts.map((c) => c.name))].sort();
+    for (const contact of contacts) {
+      candidates.push({
+        id: contact.id,
+        name: contact.name,
+        type: 'person',
+        phoneNumber: contact.phoneNumber,
+        searchNames: contact.searchNames,
+      });
+    }
+  }
+
+  const lowerQuery = query.toLowerCase();
+  let matches = candidates.filter((c) => c.searchNames.includes(lowerQuery));
+  if (matches.length === 0) {
+    matches = candidates.filter((c) =>
+      c.searchNames.some((name) => name.includes(lowerQuery))
+    );
+  }
+
+  const groupMatches = matches.filter((m) => m.type === 'group');
+  const personMatches = deduplicateContactMatches(
+    matches.filter((m) => m.type === 'person')
+  );
+  const resolvedMatches = [...groupMatches, ...personMatches];
+
+  if (resolvedMatches.length === 0) {
+    const hints = [];
+    if (recipientType !== 'group' && availableContacts.length === 0) {
+      hints.push(
+        'No contacts have synced yet in this session — you can also enter a phone number with country code (e.g. 919876543210).'
+      );
+    }
+    return {
+      ok: false,
+      statusCode: 404,
+      payload: {
+        error: 'recipient_not_found',
+        message: `No matching ${recipientType === 'auto' ? 'group or person' : recipientType} found for "${query}".${hints.length ? ` ${hints.join(' ')}` : ''}`,
+        ...(availableGroups.length > 0 ? { availableGroups: availableGroups.slice(0, 10) } : {}),
+        ...(availableContacts.length > 0 ? { availableContacts: availableContacts.slice(0, 10) } : {}),
+      },
+    };
+  }
+
+  if (resolvedMatches.length > 1) {
+    return {
+      ok: false,
+      statusCode: 409,
+      payload: {
+        error: 'multiple_matches',
+        message: `Multiple recipients match "${query}". Please enter a more specific name or select Group/Person.`,
+        matches: resolvedMatches.slice(0, 10).map((m) => ({
+          id: m.id,
+          name: m.name,
+          type: m.type,
+        })),
+      },
+    };
+  }
+
+  const selected = resolvedMatches[0];
+  return {
+    ok: true,
+    recipient: {
+      id: selected.id,
+      name: selected.name,
+      type: selected.type,
+    },
+  };
+}
+
+export async function sendRecentChannelMessage({
+  channel,
+  recipient,
+  recipientType = 'auto',
+  messageText,
+  channelName,
+} = {}) {
+  if (!sock || session.status !== 'connected') {
+    return {
+      ok: false,
+      statusCode: 409,
+      payload: {
+        error: 'not_connected',
+        message: 'WhatsApp is not connected. Please connect first.',
+      },
+    };
+  }
+
+  let textToSend = typeof messageText === 'string' ? messageText.trim() : '';
+  let resolvedChannelName =
+    typeof channelName === 'string' && channelName.trim()
+      ? channelName.trim()
+      : null;
+
+  if (!textToSend) {
+    const fetchResult = await fetchChannelMessages(channel, DEFAULT_CHANNEL_MESSAGE_COUNT);
+    if (!fetchResult.ok) {
+      return fetchResult;
+    }
+
+    const channelMessages = fetchResult.payload.messages ?? [];
+    if (channelMessages.length === 0) {
+      return {
+        ok: false,
+        statusCode: 404,
+        payload: {
+          error: 'no_channel_messages',
+          message:
+            fetchResult.payload.message ||
+            `No final result message found in channel "${fetchResult.payload.channel.name}" to send.`,
+        },
+      };
+    }
+
+    textToSend = channelMessages[channelMessages.length - 1].text;
+    resolvedChannelName = fetchResult.payload.channel.name;
+  }
+
+  const targetResult = await resolveRecipient(recipient, recipientType);
+  if (!targetResult.ok) {
+    return targetResult;
+  }
+
+  try {
+    const sent = await sock.sendMessage(targetResult.recipient.id, {
+      text: textToSend,
+    });
+
+    return {
+      ok: true,
+      statusCode: 200,
+      payload: {
+        recipient: targetResult.recipient,
+        sentMessage: {
+          id: sent?.key?.id ?? null,
+          text: textToSend,
+          channelName: resolvedChannelName,
+        },
+        message: `Sent latest message${resolvedChannelName ? ` from "${resolvedChannelName}"` : ''} to ${targetResult.recipient.type} "${targetResult.recipient.name}".`,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: 502,
+      payload: {
+        error: 'send_failed',
+        message: `Failed to send message to "${targetResult.recipient.name}": ${err.message}`,
+      },
+    };
+  }
 }
 
 export async function shutdownWhatsApp() {

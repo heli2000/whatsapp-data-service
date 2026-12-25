@@ -1,5 +1,7 @@
 import {
   connect,
+  forwardChannelMessage,
+  getChannelMessages,
   getGroupMessages,
   getStatus,
   logout,
@@ -25,6 +27,16 @@ export async function handleWhatsAppRoutes(req, res, pathname, searchParams) {
 
   if (req.method === 'GET' && pathname === `${BASE_PATH}/groups/messages`) {
     await getGroupMessages(req, res, searchParams);
+    return true;
+  }
+
+  if (req.method === 'GET' && pathname === `${BASE_PATH}/channels/messages`) {
+    await getChannelMessages(req, res, searchParams);
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === `${BASE_PATH}/channels/forward`) {
+    await forwardChannelMessage(req, res);
     return true;
   }
 
