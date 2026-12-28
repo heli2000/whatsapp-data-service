@@ -1,21 +1,16 @@
 # whatsapp-data-service
 
-Node.js backend service (MVC + Service architecture) with a separated PHP frontend for WhatsApp connection.
+Node.js backend API service (MVC + Service architecture) using `@whiskeysockets/baileys` for WhatsApp connection, group lookup, channel final-result extraction, and forwarding.
+
+The PHP frontend lives in a separate standalone project: `../whatsapp-php-frontend`.
 
 ## Getting Started
 
-Run both the Node.js API (with `nodemon`) and the PHP frontend together:
-
 ```bash
-npm run dev:all
-```
-
-Or run them separately:
-
-```bash
-npm start      # Node.js API on port 3001
-npm run dev    # Node.js API with nodemon (configured via nodemon.json)
-npm run php    # PHP frontend on port 8000
+npm install
+npm run dev    # Node.js API on port 3001 with nodemon
+# or
+npm start      # Node.js API without nodemon
 ```
 
 ## API Endpoints
@@ -33,19 +28,15 @@ npm run php    # PHP frontend on port 8000
 - `src/index.js` — Server entry point and graceful shutdown
 - `src/app.js` — HTTP server setup and request error handling
 - `src/config/env.js` — Environment variables, paths, and CORS config
-- `src/utils/http.js` — Shared JSON / preflight response helpers
+- `src/utils/http.js` — Shared JSON / preflight / body-parsing helpers
+- `src/utils/resultMatcher.js` — Final-result pattern matcher for channel messages
 - `src/models/whatsappSession.model.js` — Session state model and serializer
 - `src/models/messageStore.model.js` — In-memory message store and Baileys message parser
 - `src/models/contactStore.model.js` — In-memory contact store for matching person recipients by name
-- `src/services/whatsapp.service.js` — Baileys client, QR generation, reconnect, logout, and group message lookup
+- `src/services/whatsapp.service.js` — Baileys client, QR generation, reconnect, logout, group lookup, channel final-result fetch, and forwarding
 - `src/controllers/health.controller.js` — Health endpoint controller
-- `src/controllers/whatsapp.controller.js` — WhatsApp connect/status/logout controller
+- `src/controllers/whatsapp.controller.js` — WhatsApp endpoint controllers
 - `src/routes/index.js` — Main router combining all route modules
 - `src/routes/health.routes.js` — Health routes (`/`, `/health`)
 - `src/routes/whatsapp.routes.js` — WhatsApp routes (`/api/whatsapp/*`)
-- `public/index.php` — PHP frontend entry point
-- `public/assets/style.css` — Frontend stylesheet
-- `public/assets/app.js` — Frontend polling & button logic
-- `php/app.php` — PHP config and view data helpers
-- `php/views/home.php` — WhatsApp Connection UI template
 - `.env.example` — Sample environment variables
