@@ -1,10 +1,15 @@
 # whatsapp-data-service
 
-Node.js backend API service (MVC + Service architecture) using `@whiskeysockets/baileys` for WhatsApp connection, group lookup, channel final-result extraction, and forwarding.
+Node.js backend API service (MVC + Service architecture) using `@whiskeysockets/baileys` for WhatsApp connection, group lookup, channel final-result extraction, and forwarding, with MySQL-backed user authentication.
 
 The PHP frontend lives in a separate standalone project: `../whatsapp-php-frontend`.
 
 ## Getting Started
+
+1. Copy `.env.example` to `.env` and fill in your MySQL credentials (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`).
+   - On startup, the service automatically verifies/creates the database (when permitted) and creates the `users` and `user_sessions` tables.
+   - You can also run `database/schema.sql` manually (recommended on shared hosting like Hostinger).
+2. Install dependencies and start the server:
 
 ```bash
 npm install
@@ -15,7 +20,16 @@ npm start      # Node.js API without nodemon
 
 ## API Endpoints
 
-- `GET /health` — Service health check
+### Health
+- `GET /health` — Service and MySQL database health check
+
+### Authentication (MySQL-backed)
+- `POST /api/auth/register` — Create a user account (`{ name, email, password }`). The first registered user is assigned the `admin` role.
+- `POST /api/auth/login` — Sign in (`{ email, password }`) and receive a Bearer session token.
+- `GET /api/auth/me` — Return the authenticated user profile (requires `Authorization: Bearer <token>`).
+- `POST /api/auth/logout` — Revoke the current session token (requires `Authorization: Bearer <token>`).
+
+### WhatsApp (Protected — requires `Authorization: Bearer <token>`)
 - `POST /api/whatsapp/connect` — Start WhatsApp connection and generate QR code
 - `GET /api/whatsapp/status` — Poll connection status (`disconnected`, `connecting`, `qr_ready`, `connected`) and QR code
 - `POST /api/whatsapp/logout` — Log out of WhatsApp, close the socket, and clear saved session credentials (`auth_info/`)
@@ -25,18 +39,27 @@ npm start      # Node.js API without nodemon
 
 ## Project Structure
 
-- `src/index.js` — Server entry point and graceful shutdown
+- `database/schema.sql` — MySQL schema for `users` and `user_sessions`
+- `src/index.js` — Server entry point, DB initialization, and graceful shutdown
 - `src/app.js` — HTTP server setup and request error handling
-- `src/config/env.js` — Environment variables, paths, and CORS config
+- `src/config/env.js` — `.env` loader, environment variables, paths, DB and CORS config
+- `src/config/database.js` — MySQL connection pool and schema bootstrap
+- `src/middleware/auth.middleware.js` — Bearer token authentication guard
+- `src/utils/auth.js` — Scrypt password hashing and SHA-256 session token utilities
 - `src/utils/http.js` — Shared JSON / preflight / body-parsing helpers
 - `src/utils/resultMatcher.js` — Final-result pattern matcher for channel messages
+- `src/models/user.model.js` — MySQL user queries and serializer
+- `src/models/authSession.model.js` — MySQL auth session queries
 - `src/models/whatsappSession.model.js` — Session state model and serializer
 - `src/models/messageStore.model.js` — In-memory message store and Baileys message parser
 - `src/models/contactStore.model.js` — In-memory contact store for matching person recipients by name
+- `src/services/auth.service.js` — User registration, login, token verification, and logout
 - `src/services/whatsapp.service.js` — Baileys client, QR generation, reconnect, logout, group lookup, channel final-result fetch, and forwarding
+- `src/controllers/auth.controller.js` — Auth endpoint controllers
 - `src/controllers/health.controller.js` — Health endpoint controller
 - `src/controllers/whatsapp.controller.js` — WhatsApp endpoint controllers
 - `src/routes/index.js` — Main router combining all route modules
+- `src/routes/auth.routes.js` — Auth routes (`/api/auth/*`)
 - `src/routes/health.routes.js` — Health routes (`/`, `/health`)
-- `src/routes/whatsapp.routes.js` — WhatsApp routes (`/api/whatsapp/*`)
+- `src/routes/whatsapp.routes.js` — Protected WhatsApp routes (`/api/whatsapp/*`)
 - `.env.example` — Sample environment variables
