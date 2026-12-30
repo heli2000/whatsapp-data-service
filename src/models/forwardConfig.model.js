@@ -24,6 +24,7 @@ export function serializeForwardConfig(row) {
     channelJid: row.channel_jid || null,
     channelName: row.channel_name || null,
     groupNames: parseJsonArray(row.group_names_json),
+    currentBrandName: row.current_brand_name || '',
     brandTitle: row.brand_title || '',
     brandPosition: row.brand_position === 'bottom' ? 'bottom' : 'top',
     isEnabled: Boolean(row.is_enabled),
@@ -80,6 +81,7 @@ export async function upsertForwardConfig({
   channelJid = null,
   channelName = null,
   groupNames,
+  currentBrandName,
   brandTitle,
   brandPosition,
   isEnabled,
@@ -90,13 +92,14 @@ export async function upsertForwardConfig({
 
   await pool.execute(
     `INSERT INTO forward_configs
-       (user_id, channel_input, channel_jid, channel_name, group_names_json, brand_title, brand_position, is_enabled, last_error)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+       (user_id, channel_input, channel_jid, channel_name, group_names_json, current_brand_name, brand_title, brand_position, is_enabled, last_error)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
      ON DUPLICATE KEY UPDATE
        channel_input = VALUES(channel_input),
        channel_jid = VALUES(channel_jid),
        channel_name = VALUES(channel_name),
        group_names_json = VALUES(group_names_json),
+       current_brand_name = VALUES(current_brand_name),
        brand_title = VALUES(brand_title),
        brand_position = VALUES(brand_position),
        is_enabled = VALUES(is_enabled),
@@ -108,6 +111,7 @@ export async function upsertForwardConfig({
       channelJid,
       channelName,
       groupsJson,
+      currentBrandName,
       brandTitle,
       brandPosition,
       enabledFlag,
@@ -223,6 +227,14 @@ export async function updateForwardedMessageResult(
       configId,
       messageId,
     ]
+  );
+}
+
+export async function deleteMessageReservation(configId, messageId) {
+  const pool = getPool();
+  await pool.execute(
+    'DELETE FROM forwarded_channel_messages WHERE config_id = ? AND message_id = ?',
+    [configId, messageId]
   );
 }
 

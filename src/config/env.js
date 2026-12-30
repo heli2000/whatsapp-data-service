@@ -42,7 +42,7 @@ function loadEnvFile(filePath) {
 loadEnvFile(path.join(rootDir, '.env'));
 
 const sessionTtlHours = Number(process.env.SESSION_TTL_HOURS ?? 24);
-const autoForwardPollMs = Number(process.env.AUTO_FORWARD_POLL_MS ?? 20000);
+const autoForwardPollMs = Number(process.env.AUTO_FORWARD_POLL_MS ?? 60000);
 
 export const config = {
   serviceName: 'whatsapp-data-service',
@@ -51,9 +51,9 @@ export const config = {
   authDir: path.join(rootDir, 'auth_info'),
   maxReconnectAttempts: 5,
   autoForwardPollMs:
-    Number.isFinite(autoForwardPollMs) && autoForwardPollMs >= 5000
+    Number.isFinite(autoForwardPollMs) && autoForwardPollMs >= 15000
       ? autoForwardPollMs
-      : 20000,
+      : 60000,
   sessionTtlHours:
     Number.isFinite(sessionTtlHours) && sessionTtlHours > 0
       ? sessionTtlHours

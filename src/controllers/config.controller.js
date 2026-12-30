@@ -22,6 +22,7 @@ export async function saveConfig(req, res) {
   const result = await saveUserForwardConfig(req.user.id, {
     channelInput: body.channelInput ?? body.channel,
     groupNames: body.groupNames ?? body.groups,
+    currentBrandName: body.currentBrandName,
     brandTitle: body.brandTitle,
     brandPosition: body.brandPosition,
     isEnabled: body.isEnabled,

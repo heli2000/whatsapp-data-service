@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import makeWASocket, {
   DisconnectReason,
   S_WHATSAPP_NET,
@@ -82,6 +83,22 @@ async function clearAuthDir() {
       await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
     }
   }
+}
+
+const GROUP_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+let cachedGroups = null;
+let cachedGroupsAt = 0;
+let groupsFetchInFlight = null;
+
+function clearGroupCache() {
+  cachedGroups = null;
+  cachedGroupsAt = 0;
+  groupsFetchInFlight = null;
+}
+
+function isRateLimitError(err) {
+  const msg = String(err?.message ?? err?.output?.payload?.message ?? '');
+  return err?.output?.statusCode === 429 || /rate[- ]?overlimit/i.test(msg);
 }
 
 function resetSessionFields(status = 'disconnected', lastError = null) {
@@ -242,6 +259,7 @@ async function startSocket() {
         shouldStayConnected = false;
         clearMessages();
         clearContacts();
+        clearGroupCache();
         resetSessionFields(
           'disconnected',
           'Logged out from WhatsApp. Click Connect WhatsApp to pair again.'
@@ -305,6 +323,32 @@ export async function connectWhatsApp() {
   return getStatus();
 }
 
+export async function autoConnectIfSessionExists() {
+  const credsPath = path.join(config.authDir, 'creds.json');
+  let raw;
+  try {
+    raw = await fs.readFile(credsPath, 'utf8');
+  } catch {
+    return false;
+  }
+
+  let creds;
+  try {
+    creds = JSON.parse(raw);
+  } catch {
+    console.warn('Ignoring unreadable WhatsApp creds.json on startup.');
+    return false;
+  }
+
+  if (!creds?.registered && !creds?.me?.id) {
+    return false;
+  }
+
+  console.log('Saved WhatsApp session found. Reconnecting automatically...');
+  await connectWhatsApp();
+  return true;
+}
+
 export async function logoutWhatsApp() {
   isLoggingOut = true;
   shouldStayConnected = false;
@@ -338,6 +382,7 @@ export async function logoutWhatsApp() {
     await clearAuthDir();
     clearMessages();
     clearContacts();
+    clearGroupCache();
     resetSessionFields('disconnected', null);
     return {
       ...getStatus(),
@@ -375,8 +420,7 @@ export async function fetchGroupMessages(groupName) {
     };
   }
 
-  const allGroupsMap = await sock.groupFetchAllParticipating();
-  const groups = Object.values(allGroupsMap ?? {});
+  const groups = await fetchAllParticipatingGroups();
   const lowerQuery = query.toLowerCase();
 
   let matches = groups.filter(
@@ -915,8 +959,7 @@ async function resolveRecipient(recipientInput, rawType = 'auto') {
   let availableContacts = [];
 
   if (recipientType === 'auto' || recipientType === 'group') {
-    const allGroupsMap = await sock.groupFetchAllParticipating();
-    const groups = Object.values(allGroupsMap ?? {});
+    const groups = await fetchAllParticipatingGroups();
     availableGroups = groups
       .map((g) => g.subject)
       .filter(Boolean)
@@ -1174,12 +1217,45 @@ export async function fetchRawChannelMessages(channelJid, rawCount = 20) {
   return getMessagesByChat(channelJid).slice(-count);
 }
 
-export async function fetchAllParticipatingGroups() {
+export async function fetchAllParticipatingGroups({ forceRefresh = false } = {}) {
   if (!sock || session.status !== 'connected') {
     return [];
   }
-  const allGroupsMap = await sock.groupFetchAllParticipating();
-  return Object.values(allGroupsMap ?? {}).filter((group) => group?.id && group?.subject);
+
+  const now = Date.now();
+  const cacheIsFresh =
+    Array.isArray(cachedGroups) && now - cachedGroupsAt < GROUP_CACHE_TTL_MS;
+
+  if (!forceRefresh && cacheIsFresh) {
+    return cachedGroups;
+  }
+
+  if (groupsFetchInFlight) {
+    return groupsFetchInFlight;
+  }
+
+  groupsFetchInFlight = (async () => {
+    try {
+      const allGroupsMap = await sock.groupFetchAllParticipating();
+      const list = Object.values(allGroupsMap ?? {}).filter(
+        (group) => group?.id && group?.subject
+      );
+      cachedGroups = list;
+      cachedGroupsAt = Date.now();
+      return list;
+    } catch (err) {
+      // If WhatsApp rate-limits us and we already have a cached group list, reuse it gracefully.
+      if (isRateLimitError(err) && Array.isArray(cachedGroups)) {
+        console.warn('WhatsApp group fetch rate-limited; reusing cached group list.');
+        return cachedGroups;
+      }
+      throw err;
+    } finally {
+      groupsFetchInFlight = null;
+    }
+  })();
+
+  return groupsFetchInFlight;
 }
 
 export function matchGroupFromList(groups, groupName) {

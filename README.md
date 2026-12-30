@@ -33,7 +33,7 @@ npm start      # Node.js API without nodemon
 
 ### Auto-Forward Configuration (Protected — requires `Authorization: Bearer <token>`)
 - `GET /api/config` — Fetch the current user's saved configuration and recent forwarded message logs
-- `PUT /api/config` (or `POST /api/config`) — Save `{ channelInput, groupNames, brandTitle, brandPosition: "top" | "bottom", isEnabled }`
+- `PUT /api/config` (or `POST /api/config`) — Save `{ channelInput, groupNames, currentBrandName, brandTitle, brandPosition: "top" | "bottom", isEnabled }` (both `currentBrandName` and `brandTitle` are mandatory; supports bold/italic markers, emojis, and multi-line text)
 - `POST /api/config/check` — Trigger an immediate channel check and forward any unseen new messages
 
 ### WhatsApp (Protected — requires `Authorization: Bearer <token>`)

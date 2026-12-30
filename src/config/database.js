@@ -141,7 +141,8 @@ const FORWARD_CONFIGS_TABLE_SQL = `
     \`channel_jid\` VARCHAR(190) NULL,
     \`channel_name\` VARCHAR(255) NULL,
     \`group_names_json\` TEXT NOT NULL,
-    \`brand_title\` VARCHAR(255) NOT NULL DEFAULT '',
+    \`current_brand_name\` VARCHAR(500) NOT NULL DEFAULT '',
+    \`brand_title\` VARCHAR(500) NOT NULL DEFAULT '',
     \`brand_position\` ENUM('top', 'bottom') NOT NULL DEFAULT 'top',
     \`is_enabled\` TINYINT(1) NOT NULL DEFAULT 1,
     \`last_checked_at\` DATETIME NULL,
@@ -248,6 +249,26 @@ export async function initDatabase() {
     await pool.query(USER_SESSIONS_TABLE_SQL);
     await pool.query(FORWARD_CONFIGS_TABLE_SQL);
     await pool.query(FORWARDED_MESSAGES_TABLE_SQL);
+
+    // Safe upgrade for existing installations created before current_brand_name was added.
+    const [currentBrandCols] = await pool.query(
+      `SELECT COLUMN_NAME
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME = 'forward_configs'
+         AND COLUMN_NAME = 'current_brand_name'`
+    );
+    if (!Array.isArray(currentBrandCols) || currentBrandCols.length === 0) {
+      await pool.query(
+        `ALTER TABLE \`forward_configs\`
+         ADD COLUMN \`current_brand_name\` VARCHAR(500) NOT NULL DEFAULT '' AFTER \`group_names_json\``
+      );
+    }
+
+    await pool.query(
+      `ALTER TABLE \`forward_configs\`
+       MODIFY COLUMN \`brand_title\` VARCHAR(500) NOT NULL DEFAULT ''`
+    );
 
     dbConnected = true;
     lastDbError = null;

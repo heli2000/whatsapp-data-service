@@ -3,6 +3,7 @@ import { config as appConfig } from '../config/env.js';
 import {
   clearSeenMessagesForConfig,
   countSeenMessagesForConfig,
+  deleteMessageReservation,
   getEnabledForwardConfigs,
   getForwardConfigByUserId,
   getRecentForwardedLogs,
@@ -25,23 +26,110 @@ import {
 } from './whatsapp.service.js';
 
 const BASELINE_FETCH_COUNT = 25;
+const POLL_FETCH_COUNT = 10;
+const RATE_LIMIT_BACKOFF_STEPS_MS = [
+  2 * 60 * 1000,  // 2 minutes
+  5 * 60 * 1000,  // 5 minutes
+  10 * 60 * 1000, // 10 minutes
+  15 * 60 * 1000, // 15 minutes
+];
+
 let pollTimer = null;
 let isPolling = false;
+let rateLimitLevel = 0;
+let rateLimitUntil = 0;
 
-export function formatMessageWithBrand(text, brandTitle, brandPosition = 'top') {
+function isRateLimitError(err) {
+  const msg = String(err?.message ?? err?.output?.payload?.message ?? '');
+  return err?.output?.statusCode === 429 || /rate[- ]?overlimit/i.test(msg);
+}
+
+function registerRateLimitBackoff(contextLabel) {
+  const delayMs =
+    RATE_LIMIT_BACKOFF_STEPS_MS[
+      Math.min(rateLimitLevel, RATE_LIMIT_BACKOFF_STEPS_MS.length - 1)
+    ];
+  rateLimitLevel++;
+  rateLimitUntil = Date.now() + delayMs;
+  const retryAt = new Date(rateLimitUntil).toLocaleTimeString();
+  console.warn(
+    `[AutoForward] WhatsApp rate limit hit (${contextLabel}). Pausing polling for ${Math.round(delayMs / 60000)} min (until ${retryAt}).`
+  );
+  return delayMs;
+}
+
+function clearRateLimitBackoff() {
+  rateLimitLevel = 0;
+  rateLimitUntil = 0;
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildBrandMatchRegex(target) {
+  // Build a literal, case-insensitive, Unicode-safe regex that also tolerates
+  // optional emoji variation selector (U+FE0F) and flexible spaces/newlines.
+  const chars = Array.from(target);
+  const patternParts = [];
+
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch === '\uFE0F') {
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      while (i + 1 < chars.length && /\s/.test(chars[i + 1])) {
+        i++;
+      }
+      patternParts.push('\\s+');
+      continue;
+    }
+    const nextIsVariation = chars[i + 1] === '\uFE0F';
+    patternParts.push(
+      nextIsVariation ? `${escapeRegExp(ch)}\\uFE0F?` : escapeRegExp(ch)
+    );
+  }
+
+  return new RegExp(patternParts.join(''), 'giu');
+}
+
+export function formatMessageWithBrand(
+  text,
+  brandTitle,
+  brandPosition = 'top',
+  currentBrandName = ''
+) {
   const cleanText = String(text ?? '').trim();
-  const cleanBrand = String(brandTitle ?? '').trim();
+  const cleanNewBrand = String(brandTitle ?? '').trim();
+  const cleanCurrentBrand = String(currentBrandName ?? '').trim();
 
-  if (!cleanBrand) {
+  if (!cleanNewBrand) {
     return cleanText;
   }
   if (!cleanText) {
-    return cleanBrand;
+    return cleanNewBrand;
   }
+
+  if (cleanCurrentBrand) {
+    // 1. Direct case-insensitive Unicode match (callback prevents $&/$1 substitution).
+    const exactRegex = new RegExp(escapeRegExp(cleanCurrentBrand), 'giu');
+    if (exactRegex.test(cleanText)) {
+      return cleanText.replace(exactRegex, () => cleanNewBrand);
+    }
+
+    // 2. Flexible match handling emoji variation selector (U+FE0F) & whitespace differences.
+    const flexibleRegex = buildBrandMatchRegex(cleanCurrentBrand);
+    if (flexibleRegex.test(cleanText)) {
+      return cleanText.replace(flexibleRegex, () => cleanNewBrand);
+    }
+  }
+
+  // Fallback: if current brand name is not present in this message, place new brand at top/bottom.
   if (brandPosition === 'bottom') {
-    return `${cleanText}\n\n${cleanBrand}`;
+    return `${cleanText}\n\n${cleanNewBrand}`;
   }
-  return `${cleanBrand}\n\n${cleanText}`;
+  return `${cleanNewBrand}\n\n${cleanText}`;
 }
 
 function normalizeGroupNames(rawGroups) {
@@ -86,8 +174,8 @@ function ensureDatabaseReady() {
   return null;
 }
 
-async function resolveGroupsReport(groupNames) {
-  const groups = await fetchAllParticipatingGroups();
+async function resolveGroupsReport(groupNames, { forceRefresh = false } = {}) {
+  const groups = await fetchAllParticipatingGroups({ forceRefresh });
   const resolved = [];
   const unresolved = [];
 
@@ -121,10 +209,20 @@ async function forwardSingleMessageToConfig(configRow, message, preloadedGroups 
   const formattedText = formatMessageWithBrand(
     message.text,
     serialized.brandTitle,
-    serialized.brandPosition
+    serialized.brandPosition,
+    serialized.currentBrandName
   );
 
-  const groups = preloadedGroups ?? (await fetchAllParticipatingGroups());
+  let groups = preloadedGroups;
+  if (!groups) {
+    try {
+      groups = await fetchAllParticipatingGroups();
+    } catch (err) {
+      // Release reservation so this message will be retried once rate-limit clears.
+      await deleteMessageReservation(serialized.id, message.id).catch(() => {});
+      throw err;
+    }
+  }
   const failedGroups = [];
   const sentGroupIds = new Set();
   let sentGroupCount = 0;
@@ -179,15 +277,18 @@ async function handleIncomingChannelMessage(message) {
     return;
   }
 
-  const groups = await fetchAllParticipatingGroups();
   for (const row of matching) {
     try {
-      await forwardSingleMessageToConfig(row, message, groups);
+      await forwardSingleMessageToConfig(row, message);
     } catch (err) {
-      console.error(
-        `[AutoForward] Failed live forward for config #${row.id}:`,
-        err.message
-      );
+      if (isRateLimitError(err)) {
+        registerRateLimitBackoff(`live forward config #${row.id}`);
+      } else {
+        console.error(
+          `[AutoForward] Failed live forward for config #${row.id}:`,
+          err.message
+        );
+      }
       await updateConfigRuntimeState(row.id, {
         lastError: err.message,
       }).catch(() => {});
@@ -235,13 +336,19 @@ async function checkSingleConfig(configRow, preloadedGroups = null) {
     return { checked: true, forwardedCount: 0, error: channelResult.error };
   }
 
+  const seenCount = await countSeenMessagesForConfig(configRow.id);
+  const fetchCount = seenCount === 0 ? BASELINE_FETCH_COUNT : POLL_FETCH_COUNT;
+
   let messages;
   try {
     messages = await fetchRawChannelMessages(
       channelResult.channelJid,
-      BASELINE_FETCH_COUNT
+      fetchCount
     );
   } catch (err) {
+    if (isRateLimitError(err)) {
+      registerRateLimitBackoff(`config #${configRow.id} channel fetch`);
+    }
     await updateConfigRuntimeState(configRow.id, {
       touchCheckedAt: true,
       lastError: `Failed to read channel messages: ${err.message}`,
@@ -249,7 +356,8 @@ async function checkSingleConfig(configRow, preloadedGroups = null) {
     return { checked: true, forwardedCount: 0, error: err.message };
   }
 
-  const seenCount = await countSeenMessagesForConfig(configRow.id);
+  clearRateLimitBackoff();
+
   if (seenCount === 0) {
     await markMessagesAsBaseline(configRow.id, messages);
     await updateConfigRuntimeState(configRow.id, {
@@ -269,9 +377,7 @@ async function checkSingleConfig(configRow, preloadedGroups = null) {
   let groups = preloadedGroups;
 
   for (const message of messages) {
-    if (!groups) {
-      groups = await fetchAllParticipatingGroups();
-    }
+    // Groups are fetched lazily inside forwardSingleMessageToConfig ONLY for genuinely new messages.
     const result = await forwardSingleMessageToConfig(configRow, message, groups);
     if (result.forwarded) {
       forwardedCount++;
@@ -298,6 +404,10 @@ export async function pollAllEnabledConfigs() {
     return;
   }
 
+  if (rateLimitUntil > Date.now()) {
+    return;
+  }
+
   isPolling = true;
   try {
     const configs = await getEnabledForwardConfigs();
@@ -305,11 +415,21 @@ export async function pollAllEnabledConfigs() {
       return;
     }
 
-    const groups = await fetchAllParticipatingGroups();
     for (const row of configs) {
+      if (rateLimitUntil > Date.now()) {
+        break;
+      }
       try {
-        await checkSingleConfig(row, groups);
+        await checkSingleConfig(row);
       } catch (err) {
+        if (isRateLimitError(err)) {
+          registerRateLimitBackoff(`config #${row.id}`);
+          await updateConfigRuntimeState(row.id, {
+            touchCheckedAt: true,
+            lastError: 'WhatsApp rate limit reached. Auto-retrying shortly.',
+          }).catch(() => {});
+          break; // Stop checking remaining configs during rate-limit backoff.
+        }
         console.error(`[AutoForward] Poll error for config #${row.id}:`, err.message);
         await updateConfigRuntimeState(row.id, {
           touchCheckedAt: true,
@@ -351,6 +471,8 @@ export async function saveUserForwardConfig(userId, input = {}) {
   const channelInput =
     typeof input.channelInput === 'string' ? input.channelInput.trim() : '';
   const groupNames = normalizeGroupNames(input.groupNames);
+  const currentBrandName =
+    typeof input.currentBrandName === 'string' ? input.currentBrandName.trim() : '';
   const brandTitle =
     typeof input.brandTitle === 'string' ? input.brandTitle.trim() : '';
   const brandPosition = input.brandPosition === 'bottom' ? 'bottom' : 'top';
@@ -376,12 +498,42 @@ export async function saveUserForwardConfig(userId, input = {}) {
     };
   }
 
-  if (brandTitle.length > 255) {
+  if (!currentBrandName) {
+    return {
+      statusCode: 400,
+      payload: {
+        error: 'missing_current_brand_name',
+        message: 'Current channel brand name is required.',
+      },
+    };
+  }
+
+  if (currentBrandName.length > 500) {
+    return {
+      statusCode: 400,
+      payload: {
+        error: 'invalid_current_brand_name',
+        message: 'Current channel brand name must be 500 characters or fewer.',
+      },
+    };
+  }
+
+  if (!brandTitle) {
+    return {
+      statusCode: 400,
+      payload: {
+        error: 'missing_brand_title',
+        message: 'New brand title name is required.',
+      },
+    };
+  }
+
+  if (brandTitle.length > 500) {
     return {
       statusCode: 400,
       payload: {
         error: 'invalid_brand_title',
-        message: 'Brand title must be 255 characters or fewer.',
+        message: 'Brand title must be 500 characters or fewer.',
       },
     };
   }
@@ -406,16 +558,27 @@ export async function saveUserForwardConfig(userId, input = {}) {
       warnings.push(resolvedChannel.error);
     }
 
-    const report = await resolveGroupsReport(groupNames);
-    groupCheck = {
-      matched: report.resolved.map((item) => ({
-        inputName: item.inputName,
-        name: item.name,
-      })),
-      unmatched: report.unresolved,
-    };
-    for (const item of report.unresolved) {
-      warnings.push(item.error);
+    try {
+      const report = await resolveGroupsReport(groupNames);
+      groupCheck = {
+        matched: report.resolved.map((item) => ({
+          inputName: item.inputName,
+          name: item.name,
+        })),
+        unmatched: report.unresolved,
+      };
+      for (const item of report.unresolved) {
+        warnings.push(item.error);
+      }
+    } catch (err) {
+      if (isRateLimitError(err)) {
+        registerRateLimitBackoff('saving config');
+        warnings.push(
+          'Configuration saved. WhatsApp temporarily rate-limited group verification; groups will be matched automatically when the next message arrives.'
+        );
+      } else {
+        warnings.push(`Could not verify groups right now: ${err.message}`);
+      }
     }
   } else {
     warnings.push(
@@ -429,6 +592,7 @@ export async function saveUserForwardConfig(userId, input = {}) {
     channelJid,
     channelName,
     groupNames,
+    currentBrandName,
     brandTitle,
     brandPosition,
     isEnabled,

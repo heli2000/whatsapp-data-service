@@ -5,7 +5,10 @@ import {
   startAutoForwarder,
   stopAutoForwarder,
 } from './services/autoForward.service.js';
-import { shutdownWhatsApp } from './services/whatsapp.service.js';
+import {
+  autoConnectIfSessionExists,
+  shutdownWhatsApp,
+} from './services/whatsapp.service.js';
 
 const server = createAppServer();
 
@@ -18,6 +21,11 @@ async function startServer() {
       `${config.serviceName} running in ${config.nodeEnv} mode at http://localhost:${config.port}`
     );
     console.log('Press Ctrl+C to exit.');
+  });
+
+  // Restore a previously paired WhatsApp session without blocking server startup.
+  autoConnectIfSessionExists().catch((err) => {
+    console.error('WhatsApp auto-reconnect failed on startup:', err.message);
   });
 }
 
