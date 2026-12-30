@@ -6,9 +6,11 @@ The PHP frontend lives in a separate standalone project: `../whatsapp-php-fronte
 
 ## Getting Started
 
-1. Copy `.env.example` to `.env` and fill in your MySQL credentials (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`).
-   - On startup, the service automatically verifies/creates the database (when permitted) and creates the `users` and `user_sessions` tables.
-   - You can also run `database/schema.sql` manually (recommended on shared hosting like Hostinger).
+1. Copy `.env.example` to `.env` and set `DATABASE_URL` (recommended for Hostinger, e.g. `mysql://user:password@host:3306/database`).
+   - Alternatively, you can set `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` individually if `DATABASE_URL` is omitted.
+   - If your password contains special characters (like `@`, `#`, `/`, `:`, `?`), URL-encode them in `DATABASE_URL`.
+   - On startup, the service connects directly to your database and automatically creates the `users` and `user_sessions` tables (and creates the database locally if it doesn't exist yet and privileges allow).
+   - You can also run `database/schema.sql` manually if needed.
 2. Install dependencies and start the server:
 
 ```bash

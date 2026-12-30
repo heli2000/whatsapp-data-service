@@ -6,12 +6,98 @@ let dbConnected = false;
 let lastDbError = null;
 
 function validateDatabaseName(name) {
-  if (!/^[A-Za-z0-9_]+$/.test(name)) {
+  if (!name || !/^[A-Za-z0-9_-]+$/.test(name)) {
     throw new Error(
-      `Invalid DB_NAME "${name}". Only letters, numbers, and underscores are allowed.`
+      `Invalid database name "${name}". Only letters, numbers, underscores, and hyphens are allowed.`
     );
   }
   return name;
+}
+
+function parseSslOption(searchParams) {
+  const rawSsl =
+    searchParams.get('ssl') ??
+    searchParams.get('ssl-mode') ??
+    searchParams.get('sslmode');
+
+  if (!rawSsl) {
+    return undefined;
+  }
+
+  const normalized = rawSsl.trim().toLowerCase();
+  if (normalized === 'false' || normalized === '0' || normalized === 'disabled') {
+    return undefined;
+  }
+
+  if (normalized === 'true' || normalized === '1' || normalized === 'required' || normalized === 'require') {
+    return { rejectUnauthorized: true };
+  }
+
+  if (normalized === 'preferred' || normalized === 'prefer') {
+    return { rejectUnauthorized: false };
+  }
+
+  try {
+    const parsed = JSON.parse(rawSsl);
+    if (parsed && typeof parsed === 'object') {
+      return parsed;
+    }
+  } catch {
+    // Ignore non-JSON ssl parameter values and fall back to strict SSL.
+  }
+
+  return { rejectUnauthorized: true };
+}
+
+function resolveDbConfig() {
+  const connectionLimit =
+    Number.isFinite(config.db.connectionLimit) && config.db.connectionLimit > 0
+      ? config.db.connectionLimit
+      : 10;
+
+  if (config.db.url) {
+    let parsed;
+    try {
+      parsed = new URL(config.db.url);
+    } catch {
+      throw new Error(
+        'Invalid DATABASE_URL format. Expected mysql://user:password@host:port/database'
+      );
+    }
+
+    if (parsed.protocol !== 'mysql:' && parsed.protocol !== 'mysql2:') {
+      throw new Error(
+        `Unsupported DATABASE_URL protocol "${parsed.protocol}". Expected mysql://`
+      );
+    }
+
+    const dbName = validateDatabaseName(
+      decodeURIComponent(parsed.pathname.replace(/^\/+/, ''))
+    );
+
+    const ssl = parseSslOption(parsed.searchParams);
+
+    return {
+      source: 'DATABASE_URL',
+      host: parsed.hostname,
+      port: parsed.port ? Number(parsed.port) : 3306,
+      user: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+      database: dbName,
+      connectionLimit,
+      ...(ssl ? { ssl } : {}),
+    };
+  }
+
+  return {
+    source: 'DB_*',
+    host: config.db.host,
+    port: config.db.port,
+    user: config.db.user,
+    password: config.db.password,
+    database: validateDatabaseName(config.db.name),
+    connectionLimit,
+  };
 }
 
 const USERS_TABLE_SQL = `
@@ -47,6 +133,24 @@ const USER_SESSIONS_TABLE_SQL = `
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `;
 
+async function ensureDatabaseExists(dbConfig) {
+  const bootstrapConn = await mysql.createConnection({
+    host: dbConfig.host,
+    port: dbConfig.port,
+    user: dbConfig.user,
+    password: dbConfig.password,
+    ...(dbConfig.ssl ? { ssl: dbConfig.ssl } : {}),
+  });
+
+  try {
+    await bootstrapConn.query(
+      `CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+    );
+  } finally {
+    await bootstrapConn.end();
+  }
+}
+
 export function isDatabaseConnected() {
   return dbConnected && pool !== null;
 }
@@ -62,7 +166,7 @@ export function getLastDatabaseError() {
 export function getPool() {
   if (!pool) {
     const err = new Error(
-      'MySQL database is not initialized. Check DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, and DB_NAME.'
+      'MySQL database is not initialized. Set DATABASE_URL (or DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME) in .env.'
     );
     err.code = 'DB_NOT_INITIALIZED';
     throw err;
@@ -71,63 +175,51 @@ export function getPool() {
 }
 
 export async function initDatabase() {
-  const dbName = validateDatabaseName(config.db.name);
-
   try {
-    // Attempt to create the database if it does not exist yet (useful in local dev).
-    const bootstrapConn = await mysql.createConnection({
-      host: config.db.host,
-      port: config.db.port,
-      user: config.db.user,
-      password: config.db.password,
-    });
-    try {
-      await bootstrapConn.query(
-        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
-      );
-    } catch (err) {
-      // On managed hosts like Hostinger, the DB already exists and user may lack CREATE DATABASE privilege.
-      if (err?.code !== 'ER_DBACCESS_DENIED_ERROR' && err?.code !== 'ER_SPECIFIC_ACCESS_DENIED_ERROR') {
-        throw err;
-      }
-    } finally {
-      await bootstrapConn.end();
-    }
+    const dbConfig = resolveDbConfig();
 
     pool = mysql.createPool({
-      host: config.db.host,
-      port: config.db.port,
-      user: config.db.user,
-      password: config.db.password,
-      database: dbName,
+      host: dbConfig.host,
+      port: dbConfig.port,
+      user: dbConfig.user,
+      password: dbConfig.password,
+      database: dbConfig.database,
       waitForConnections: true,
-      connectionLimit:
-        Number.isFinite(config.db.connectionLimit) && config.db.connectionLimit > 0
-          ? config.db.connectionLimit
-          : 10,
+      connectionLimit: dbConfig.connectionLimit,
       queueLimit: 0,
       timezone: 'Z',
+      ...(dbConfig.ssl ? { ssl: dbConfig.ssl } : {}),
     });
 
-    await pool.query(USERS_TABLE_SQL);
+    try {
+      await pool.query(USERS_TABLE_SQL);
+    } catch (err) {
+      if (err?.code === 'ER_BAD_DB_ERROR') {
+        await ensureDatabaseExists(dbConfig);
+        await pool.query(USERS_TABLE_SQL);
+      } else {
+        throw err;
+      }
+    }
+
     await pool.query(USER_SESSIONS_TABLE_SQL);
 
     dbConnected = true;
     lastDbError = null;
     console.log(
-      `MySQL connected (${config.db.host}:${config.db.port}/${dbName}). Tables verified.`
+      `MySQL connected via ${dbConfig.source} (${dbConfig.host}:${dbConfig.port}/${dbConfig.database}). Tables verified.`
     );
     return true;
   } catch (err) {
     dbConnected = false;
     lastDbError = err?.message || 'Unable to connect to MySQL.';
     if (pool) {
-      await pool.end().catch(() => { });
+      await pool.end().catch(() => {});
       pool = null;
     }
     console.error(
       `MySQL initialization failed: ${lastDbError}\n` +
-      'Set DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, and DB_NAME in .env and restart the server.'
+        'Set DATABASE_URL (or DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME) in .env and restart the server.'
     );
     return false;
   }
@@ -140,5 +232,5 @@ export async function closeDatabase() {
   const activePool = pool;
   pool = null;
   dbConnected = false;
-  await activePool.end().catch(() => { });
+  await activePool.end().catch(() => {});
 }
