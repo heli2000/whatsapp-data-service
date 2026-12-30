@@ -31,6 +31,11 @@ npm start      # Node.js API without nodemon
 - `GET /api/auth/me` — Return the authenticated user profile (requires `Authorization: Bearer <token>`).
 - `POST /api/auth/logout` — Revoke the current session token (requires `Authorization: Bearer <token>`).
 
+### Auto-Forward Configuration (Protected — requires `Authorization: Bearer <token>`)
+- `GET /api/config` — Fetch the current user's saved configuration and recent forwarded message logs
+- `PUT /api/config` (or `POST /api/config`) — Save `{ channelInput, groupNames, brandTitle, brandPosition: "top" | "bottom", isEnabled }`
+- `POST /api/config/check` — Trigger an immediate channel check and forward any unseen new messages
+
 ### WhatsApp (Protected — requires `Authorization: Bearer <token>`)
 - `POST /api/whatsapp/connect` — Start WhatsApp connection and generate QR code
 - `GET /api/whatsapp/status` — Poll connection status (`disconnected`, `connecting`, `qr_ready`, `connected`) and QR code

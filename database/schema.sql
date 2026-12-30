@@ -1,4 +1,4 @@
--- MySQL schema for whatsapp-data-service user management & auth sessions
+-- MySQL schema for whatsapp-data-service user management, auth sessions & auto-forward configs
 CREATE DATABASE IF NOT EXISTS `whatsapp_service`
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_unicode_ci;
@@ -31,5 +31,44 @@ CREATE TABLE IF NOT EXISTS `user_sessions` (
   KEY `idx_user_sessions_expires_at` (`expires_at`),
   CONSTRAINT `fk_user_sessions_user`
     FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+    ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `forward_configs` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id` INT UNSIGNED NOT NULL,
+  `channel_input` VARCHAR(500) NOT NULL,
+  `channel_jid` VARCHAR(190) NULL,
+  `channel_name` VARCHAR(255) NULL,
+  `group_names_json` TEXT NOT NULL,
+  `brand_title` VARCHAR(255) NOT NULL DEFAULT '',
+  `brand_position` ENUM('top', 'bottom') NOT NULL DEFAULT 'top',
+  `is_enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `last_checked_at` DATETIME NULL,
+  `last_forwarded_at` DATETIME NULL,
+  `last_error` VARCHAR(500) NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_forward_configs_user` (`user_id`),
+  CONSTRAINT `fk_forward_configs_user`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+    ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `forwarded_channel_messages` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `config_id` INT UNSIGNED NOT NULL,
+  `message_id` VARCHAR(190) NOT NULL,
+  `message_preview` VARCHAR(300) NULL,
+  `sent_group_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `failed_groups_json` TEXT NULL,
+  `is_baseline` TINYINT(1) NOT NULL DEFAULT 0,
+  `forwarded_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_forwarded_config_message` (`config_id`, `message_id`),
+  KEY `idx_forwarded_config_time` (`config_id`, `forwarded_at`),
+  CONSTRAINT `fk_forwarded_messages_config`
+    FOREIGN KEY (`config_id`) REFERENCES `forward_configs` (`id`)
     ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

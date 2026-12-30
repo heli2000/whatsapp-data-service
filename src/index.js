@@ -1,12 +1,17 @@
 import { createAppServer } from './app.js';
 import { closeDatabase, initDatabase } from './config/database.js';
 import { config } from './config/env.js';
+import {
+  startAutoForwarder,
+  stopAutoForwarder,
+} from './services/autoForward.service.js';
 import { shutdownWhatsApp } from './services/whatsapp.service.js';
 
 const server = createAppServer();
 
 async function startServer() {
   await initDatabase();
+  startAutoForwarder();
 
   server.listen(config.port, () => {
     console.log(
@@ -18,6 +23,7 @@ async function startServer() {
 
 const shutdown = async (signal) => {
   console.log(`\nReceived ${signal}, shutting down...`);
+  stopAutoForwarder();
   await shutdownWhatsApp();
   await closeDatabase();
   server.close(() => {

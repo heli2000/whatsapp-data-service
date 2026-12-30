@@ -133,6 +133,49 @@ const USER_SESSIONS_TABLE_SQL = `
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 `;
 
+const FORWARD_CONFIGS_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS \`forward_configs\` (
+    \`id\` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    \`user_id\` INT UNSIGNED NOT NULL,
+    \`channel_input\` VARCHAR(500) NOT NULL,
+    \`channel_jid\` VARCHAR(190) NULL,
+    \`channel_name\` VARCHAR(255) NULL,
+    \`group_names_json\` TEXT NOT NULL,
+    \`brand_title\` VARCHAR(255) NOT NULL DEFAULT '',
+    \`brand_position\` ENUM('top', 'bottom') NOT NULL DEFAULT 'top',
+    \`is_enabled\` TINYINT(1) NOT NULL DEFAULT 1,
+    \`last_checked_at\` DATETIME NULL,
+    \`last_forwarded_at\` DATETIME NULL,
+    \`last_error\` VARCHAR(500) NULL,
+    \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    \`updated_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (\`id\`),
+    UNIQUE KEY \`uniq_forward_configs_user\` (\`user_id\`),
+    CONSTRAINT \`fk_forward_configs_user\`
+      FOREIGN KEY (\`user_id\`) REFERENCES \`users\` (\`id\`)
+      ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+`;
+
+const FORWARDED_MESSAGES_TABLE_SQL = `
+  CREATE TABLE IF NOT EXISTS \`forwarded_channel_messages\` (
+    \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    \`config_id\` INT UNSIGNED NOT NULL,
+    \`message_id\` VARCHAR(190) NOT NULL,
+    \`message_preview\` VARCHAR(300) NULL,
+    \`sent_group_count\` INT UNSIGNED NOT NULL DEFAULT 0,
+    \`failed_groups_json\` TEXT NULL,
+    \`is_baseline\` TINYINT(1) NOT NULL DEFAULT 0,
+    \`forwarded_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (\`id\`),
+    UNIQUE KEY \`uniq_forwarded_config_message\` (\`config_id\`, \`message_id\`),
+    KEY \`idx_forwarded_config_time\` (\`config_id\`, \`forwarded_at\`),
+    CONSTRAINT \`fk_forwarded_messages_config\`
+      FOREIGN KEY (\`config_id\`) REFERENCES \`forward_configs\` (\`id\`)
+      ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+`;
+
 async function ensureDatabaseExists(dbConfig) {
   const bootstrapConn = await mysql.createConnection({
     host: dbConfig.host,
@@ -203,6 +246,8 @@ export async function initDatabase() {
     }
 
     await pool.query(USER_SESSIONS_TABLE_SQL);
+    await pool.query(FORWARD_CONFIGS_TABLE_SQL);
+    await pool.query(FORWARDED_MESSAGES_TABLE_SQL);
 
     dbConnected = true;
     lastDbError = null;

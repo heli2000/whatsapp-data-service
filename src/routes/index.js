@@ -1,10 +1,16 @@
 import { config } from '../config/env.js';
 import { sendJson, sendNoContent } from '../utils/http.js';
 import { handleAuthRoutes } from './auth.routes.js';
+import { handleConfigRoutes } from './config.routes.js';
 import { handleHealthRoutes } from './health.routes.js';
 import { handleWhatsAppRoutes } from './whatsapp.routes.js';
 
-const routers = [handleHealthRoutes, handleAuthRoutes, handleWhatsAppRoutes];
+const routers = [
+  handleHealthRoutes,
+  handleAuthRoutes,
+  handleConfigRoutes,
+  handleWhatsAppRoutes,
+];
 
 export async function routeRequest(req, res) {
   const url = new URL(req.url ?? '/', `http://localhost:${config.port}`);

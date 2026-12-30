@@ -42,6 +42,20 @@ let reconnectAttempts = 0;
 let reconnectTimer = null;
 let qrSeq = 0;
 let isLoggingOut = false;
+let incomingChannelMessageHandler = null;
+let connectionOpenHandler = null;
+
+export function setIncomingChannelMessageHandler(handler) {
+  incomingChannelMessageHandler = typeof handler === 'function' ? handler : null;
+}
+
+export function setConnectionOpenHandler(handler) {
+  connectionOpenHandler = typeof handler === 'function' ? handler : null;
+}
+
+export function isWhatsAppConnected() {
+  return Boolean(sock && session.status === 'connected');
+}
 
 function clearReconnectTimer() {
   if (reconnectTimer) {
@@ -148,6 +162,30 @@ async function startSocket() {
     if (Array.isArray(messages) && messages.length > 0) {
       addMessages(messages);
       recordContactsFromMessages(messages);
+
+      if (incomingChannelMessageHandler) {
+        for (const msg of messages) {
+          const chatId = msg?.key?.remoteJid;
+          const id = msg?.key?.id;
+          if (!chatId || !id || !isJidNewsletter(chatId)) {
+            continue;
+          }
+          const text = extractMessageText(msg.message);
+          if (!text) {
+            continue;
+          }
+          Promise.resolve(
+            incomingChannelMessageHandler({
+              channelJid: chatId,
+              id,
+              text,
+              timestamp: new Date(normalizeTimestampMs(msg.messageTimestamp)).toISOString(),
+            })
+          ).catch((err) => {
+            console.error('Incoming channel auto-forward handler error:', err.message);
+          });
+        }
+      }
     }
   });
 
@@ -180,6 +218,11 @@ async function startSocket() {
         ? { id: sock.user.id, name: sock.user.name ?? null }
         : null;
       console.log('WhatsApp connected:', session.user?.id ?? 'unknown');
+      if (connectionOpenHandler) {
+        Promise.resolve(connectionOpenHandler()).catch((err) => {
+          console.error('Connection open handler error:', err.message);
+        });
+      }
     }
 
     if (connection === 'close') {
@@ -1048,6 +1091,136 @@ export async function sendRecentChannelMessage({
       },
     };
   }
+}
+
+export async function resolveChannelInfo(channelInput) {
+  const parsed = parseChannelInput(channelInput);
+  if (parsed.status === 'missing') {
+    return {
+      ok: false,
+      error: 'Please enter a followed channel name, invite link, invite code, or @newsletter JID.',
+    };
+  }
+
+  if (!sock || session.status !== 'connected') {
+    return {
+      ok: false,
+      error: 'WhatsApp is not connected.',
+    };
+  }
+
+  let metadata;
+  if (parsed.type === 'name') {
+    const resolved = await resolveChannelByName(parsed.key);
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        error: resolved.payload?.message || `Channel "${parsed.key}" not found.`,
+      };
+    }
+    metadata = resolved.metadata;
+  } else {
+    try {
+      metadata = await sock.newsletterMetadata(parsed.type, parsed.key);
+    } catch (err) {
+      if (parsed.allowNameFallback) {
+        const resolved = await resolveChannelByName(parsed.key);
+        if (resolved.ok) {
+          metadata = resolved.metadata;
+        } else {
+          return {
+            ok: false,
+            error: resolved.payload?.message || err.message,
+          };
+        }
+      } else {
+        return {
+          ok: false,
+          error: `Could not find channel "${parsed.key}": ${err.message}`,
+        };
+      }
+    }
+  }
+
+  if (!metadata?.id) {
+    return {
+      ok: false,
+      error: `No WhatsApp channel found for "${parsed.key}".`,
+    };
+  }
+
+  return {
+    ok: true,
+    channel: {
+      id: metadata.id,
+      name: getChannelNameFromMetadata(metadata) || metadata.id,
+    },
+  };
+}
+
+export async function fetchRawChannelMessages(channelJid, rawCount = 20) {
+  if (!sock || session.status !== 'connected') {
+    throw new Error('WhatsApp is not connected.');
+  }
+
+  const count = clampChannelCount(rawCount);
+  const responseNode = await queryNewsletterMessages(channelJid, count);
+  const parsedMessages = parseNewsletterMessages(responseNode, channelJid);
+
+  if (parsedMessages.length > 0) {
+    return parsedMessages;
+  }
+
+  return getMessagesByChat(channelJid).slice(-count);
+}
+
+export async function fetchAllParticipatingGroups() {
+  if (!sock || session.status !== 'connected') {
+    return [];
+  }
+  const allGroupsMap = await sock.groupFetchAllParticipating();
+  return Object.values(allGroupsMap ?? {}).filter((group) => group?.id && group?.subject);
+}
+
+export function matchGroupFromList(groups, groupName) {
+  const query = typeof groupName === 'string' ? groupName.trim().toLowerCase() : '';
+  if (!query) {
+    return { ok: false, error: 'Empty group name.' };
+  }
+
+  let matches = groups.filter(
+    (group) => (group.subject ?? '').trim().toLowerCase() === query
+  );
+  if (matches.length === 0) {
+    matches = groups.filter((group) =>
+      (group.subject ?? '').toLowerCase().includes(query)
+    );
+  }
+
+  if (matches.length === 0) {
+    return { ok: false, error: `Group "${groupName}" not found.` };
+  }
+  if (matches.length > 1) {
+    return {
+      ok: false,
+      error: `Multiple groups match "${groupName}" (${matches.map((g) => g.subject).slice(0, 3).join(', ')}).`,
+    };
+  }
+
+  return {
+    ok: true,
+    group: {
+      id: matches[0].id,
+      name: matches[0].subject,
+    },
+  };
+}
+
+export async function sendTextToGroup(groupId, text) {
+  if (!sock || session.status !== 'connected') {
+    throw new Error('WhatsApp is not connected.');
+  }
+  return sock.sendMessage(groupId, { text });
 }
 
 export async function shutdownWhatsApp() {
